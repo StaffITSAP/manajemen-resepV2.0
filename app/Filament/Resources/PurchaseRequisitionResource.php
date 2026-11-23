@@ -255,7 +255,7 @@ class PurchaseRequisitionResource extends Resource
                     ->state(fn(PurchaseRequisition $record): string => self::statusSummary($record))
                     ->html(),
                 ViewColumn::make('receipt_status')
-                    ->label(new HtmlString('<span class="sr-only">Status Penerimaan</span><span aria-hidden="true" class="block leading-tight">Status</span><span aria-hidden="true" class="block leading-tight">Penerimaan</span>'))
+                    ->label(new HtmlString('<span class="sr-only">Status Penerimaan</span><span aria-hidden="true" class="block leading-tight"></span><span aria-hidden="true" class="block leading-tight"></span>'))
                     ->view('filament.tables.columns.purchase-requisition-receipt-status'),
                 TextColumn::make('user.name')
                     ->label('Dibuat Oleh')
