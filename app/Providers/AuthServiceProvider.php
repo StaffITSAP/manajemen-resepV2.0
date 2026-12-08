@@ -2,12 +2,14 @@
 
 namespace App\Providers;
 
+use App\Models\JobCosting;
 use App\Models\LogPerubahan;
 use App\Models\MasterBarang;
 use App\Models\MasterSatuan;
 use App\Models\Produksi;
 use App\Models\PurchaseRequisition;
 use App\Models\Resep;
+use App\Policies\JobCostingPolicy;
 use App\Policies\LogPerubahanPolicy;
 use App\Policies\MasterBarangPolicy;
 use App\Policies\MasterSatuanPolicy;
@@ -25,6 +27,7 @@ class AuthServiceProvider extends ServiceProvider
         Produksi::class => ProduksiPolicy::class,
         PurchaseRequisition::class => PurchaseRequisitionPolicy::class,
         LogPerubahan::class => LogPerubahanPolicy::class,
+        JobCosting::class => JobCostingPolicy::class,
 
     ];
 

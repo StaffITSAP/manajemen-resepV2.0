@@ -16,22 +16,26 @@ class RolePermissionSeeder extends Seeder
             ['name' => 'create_master_satuan', 'description' => 'Create Master Satuan'],
             ['name' => 'edit_master_satuan', 'description' => 'Edit Master Satuan'],
             ['name' => 'delete_master_satuan', 'description' => 'Delete Master Satuan'],
-            
+
             ['name' => 'view_master_barang', 'description' => 'View Master Barang'],
             ['name' => 'create_master_barang', 'description' => 'Create Master Barang'],
             ['name' => 'edit_master_barang', 'description' => 'Edit Master Barang'],
             ['name' => 'delete_master_barang', 'description' => 'Delete Master Barang'],
-            
+
             ['name' => 'view_resep', 'description' => 'View Resep'],
             ['name' => 'create_resep', 'description' => 'Create Resep'],
             ['name' => 'edit_resep', 'description' => 'Edit Resep'],
             ['name' => 'delete_resep', 'description' => 'Delete Resep'],
-            
+
             ['name' => 'view_produksi', 'description' => 'View Produksi'],
             ['name' => 'create_produksi', 'description' => 'Create Produksi'],
             ['name' => 'edit_produksi', 'description' => 'Edit Produksi'],
             ['name' => 'delete_produksi', 'description' => 'Delete Produksi'],
-            
+            ['name' => 'view_job_costing', 'description' => 'View Job Costing'],
+            ['name' => 'create_job_costing', 'description' => 'Create Job Costing'],
+            ['name' => 'update_job_costing', 'description' => 'Update Job Costing'],
+            ['name' => 'delete_job_costing', 'description' => 'Delete Job Costing'],
+
             ['name' => 'export_excel', 'description' => 'Export Excel'],
             ['name' => 'manage_users', 'description' => 'Manage Users'],
 
@@ -73,7 +77,9 @@ class RolePermissionSeeder extends Seeder
         $superadmin->permissions()->syncWithoutDetaching(Permission::all());
 
         // Owner gets most permissions except user management
-        $ownerPermissions = Permission::where('name', '!=', 'manage_users')->get();
+        $ownerPermissions = Permission::whereNotIn('name', [
+            'manage_users', 'view_job_costing', 'create_job_costing', 'update_job_costing', 'delete_job_costing',
+        ])->get();
         $owner->permissions()->syncWithoutDetaching($ownerPermissions);
 
         // Staff permissions
@@ -87,7 +93,7 @@ class RolePermissionSeeder extends Seeder
 
         // Kitchen permissions
         $kitchenPermissions = Permission::whereIn('name', [
-            'view_resep', 'view_produksi', 'create_produksi', 'edit_produksi'
+            'view_resep', 'view_produksi', 'create_produksi', 'edit_produksi',
         ])->get();
         $kitchen->permissions()->syncWithoutDetaching($kitchenPermissions);
 
