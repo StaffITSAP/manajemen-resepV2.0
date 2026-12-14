@@ -9,8 +9,10 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Filament\Models\Contracts\FilamentUser;
+use Filament\Panel;
 
-class User extends Authenticatable
+class User extends Authenticatable implements FilamentUser
 {
     use HasFactory, SoftDeletes, Notifiable;
 
@@ -36,6 +38,22 @@ class User extends Authenticatable
     {
         return $this->belongsToMany(Role::class, 'user_role', 'user_id', 'role_id');
     }
+
+    public function canAccessPanel(Panel $panel): bool
+    {
+        if ($panel->getId() !== 'admin' || ! $this->exists || $this->trashed()) {
+            return false;
+        }
+
+        return $this->hasRole([
+            'superadmin',
+            'owner',
+            'staff',
+            'kitchen',
+            'spv',
+        ]);
+    }
+
     // Nama role utama (pertama) untuk tampilan tabel
     public function getRoleNameAttribute(): ?string
     {
