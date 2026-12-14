@@ -1,0 +1,335 @@
+name: Deploy Strada to aaPanel
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Select a connection check or an approved deployment
+        type: choice
+        required: true
+        default: connection-test
+        options:
+          - connection-test
+          - deploy
+      release_approval:
+        description: Confirm this commit is approved for production deployment
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aapanel-production-deployment
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    name: Validate request
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ inputs.mode }}
+    env:
+      AAPANEL_HOST: ${{ vars.AAPANEL_HOST }}
+      AAPANEL_PORT: ${{ vars.AAPANEL_PORT }}
+      AAPANEL_USER: ${{ vars.AAPANEL_USER }}
+      AAPANEL_PATH: ${{ vars.AAPANEL_PATH }}
+      REQUESTED_MODE: ${{ inputs.mode }}
+      RELEASE_APPROVAL: ${{ inputs.release_approval }}
+    steps:
+      - name: Enforce approved branch and target
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "This workflow only runs for the main branch." >&2
+            exit 1
+          fi
+
+          if [[ ! "$AAPANEL_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+            echo "AAPANEL_HOST is missing or invalid." >&2
+            exit 1
+          fi
+
+          if [[ ! "$AAPANEL_PORT" =~ ^[0-9]{1,5}$ ]] || (( AAPANEL_PORT < 1 || AAPANEL_PORT > 65535 )); then
+            echo "AAPANEL_PORT is missing or invalid." >&2
+            exit 1
+          fi
+
+          if [[ "$AAPANEL_USER" != "deploy-strada" ]]; then
+            echo "AAPANEL_USER must be deploy-strada." >&2
+            exit 1
+          fi
+
+          if [[ "$AAPANEL_PATH" != "/www/wwwroot/strada.coredesk.co.id" ]]; then
+            echo "AAPANEL_PATH does not match the approved Strada project directory." >&2
+            exit 1
+          fi
+
+          if [[ "$REQUESTED_MODE" == "deploy" && "$RELEASE_APPROVAL" != "true" ]]; then
+            echo "Deploy mode requires the release_approval confirmation and production environment approval." >&2
+            exit 1
+          fi
+
+          echo "Validated ${REQUESTED_MODE} request for commit ${GITHUB_SHA}."
+
+  connection-test:
+    name: Test aaPanel connection
+    needs: guard
+    if: needs.guard.result == 'success' && needs.guard.outputs.mode == 'connection-test'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      AAPANEL_HOST: ${{ vars.AAPANEL_HOST }}
+      AAPANEL_PORT: ${{ vars.AAPANEL_PORT }}
+      AAPANEL_USER: ${{ vars.AAPANEL_USER }}
+    steps:
+      - name: Prepare strict SSH configuration
+        shell: bash
+        env:
+          AAPANEL_SSH_PRIVATE_KEY: ${{ secrets.AAPANEL_SSH_PRIVATE_KEY }}
+          AAPANEL_KNOWN_HOSTS: ${{ secrets.AAPANEL_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ -n "$AAPANEL_SSH_PRIVATE_KEY" ]] || { echo "AAPANEL_SSH_PRIVATE_KEY is not configured." >&2; exit 1; }
+          [[ -n "$AAPANEL_KNOWN_HOSTS" ]] || { echo "AAPANEL_KNOWN_HOSTS is not configured." >&2; exit 1; }
+          umask 077
+          mkdir -p "$RUNNER_TEMP/aapanel-ssh"
+          chmod 700 "$RUNNER_TEMP/aapanel-ssh"
+          printf '%s\n' "$AAPANEL_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/aapanel-ssh/id_key"
+          printf '%s\n' "$AAPANEL_KNOWN_HOSTS" > "$RUNNER_TEMP/aapanel-ssh/known_hosts"
+          chmod 600 "$RUNNER_TEMP/aapanel-ssh/id_key" "$RUNNER_TEMP/aapanel-ssh/known_hosts"
+
+      - name: Verify SSH and server prerequisites without changing the server
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh \
+            -i "$RUNNER_TEMP/aapanel-ssh/id_key" \
+            -p "$AAPANEL_PORT" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o "UserKnownHostsFile=$RUNNER_TEMP/aapanel-ssh/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null \
+            -o ConnectTimeout=15 \
+            -o ServerAliveInterval=30 \
+            -o ServerAliveCountMax=3 \
+            "$AAPANEL_USER@$AAPANEL_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+
+          APP_DIR="/www/wwwroot/strada.coredesk.co.id"
+          PHP_BIN="/www/server/php/82/bin/php"
+
+          [[ "$(hostname -s)" == "monitorsales" ]] || { echo "Unexpected server hostname." >&2; exit 1; }
+          [[ "$(id -un)" == "deploy-strada" ]] || { echo "Unexpected SSH deployment user." >&2; exit 1; }
+          [[ -d "$APP_DIR" ]] || { echo "Target project directory does not exist." >&2; exit 1; }
+          [[ "$(cd "$APP_DIR" && pwd -P)" == "$APP_DIR" ]] || { echo "Target project directory resolved to an unexpected path." >&2; exit 1; }
+          [[ -w "$APP_DIR" ]] || { echo "Target project directory is not writable by deploy-strada." >&2; exit 1; }
+          [[ -x "$PHP_BIN" ]] || { echo "Configured PHP CLI is unavailable." >&2; exit 1; }
+
+          PHP_VERSION="$("$PHP_BIN" -r 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION, ".", PHP_RELEASE_VERSION;')"
+          [[ "$PHP_VERSION" == 8.2.* ]] || { echo "Expected PHP 8.2.x; found $PHP_VERSION." >&2; exit 1; }
+          printf 'PHP CLI: %s (%s)\n' "$PHP_BIN" "$PHP_VERSION"
+
+          [[ -x /usr/bin/composer ]] || { echo "Composer is unavailable at /usr/bin/composer." >&2; exit 1; }
+          "$PHP_BIN" /usr/bin/composer --version --no-ansi
+          command -v rsync >/dev/null || { echo "Rsync is unavailable." >&2; exit 1; }
+          rsync --version | head -n 1
+
+          echo "SSH authentication, host, user, target path, and write permission verified. No server files were written."
+          REMOTE
+
+  deploy:
+    name: Deploy approved release to aaPanel
+    needs: guard
+    if: needs.guard.result == 'success' && needs.guard.outputs.mode == 'deploy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: production-aapanel
+      url: https://strada.coredesk.co.id
+    env:
+      AAPANEL_HOST: ${{ vars.AAPANEL_HOST }}
+      AAPANEL_PORT: ${{ vars.AAPANEL_PORT }}
+      AAPANEL_USER: ${{ vars.AAPANEL_USER }}
+      AAPANEL_PATH: ${{ vars.AAPANEL_PATH }}
+    steps:
+      - name: Checkout approved commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Set up compatible Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Vite assets from the lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+          test -s public/build/manifest.json
+
+      - name: Prepare strict SSH configuration
+        shell: bash
+        env:
+          AAPANEL_SSH_PRIVATE_KEY: ${{ secrets.AAPANEL_SSH_PRIVATE_KEY }}
+          AAPANEL_KNOWN_HOSTS: ${{ secrets.AAPANEL_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ -n "$AAPANEL_SSH_PRIVATE_KEY" ]] || { echo "AAPANEL_SSH_PRIVATE_KEY is not configured." >&2; exit 1; }
+          [[ -n "$AAPANEL_KNOWN_HOSTS" ]] || { echo "AAPANEL_KNOWN_HOSTS is not configured." >&2; exit 1; }
+          umask 077
+          mkdir -p "$RUNNER_TEMP/aapanel-ssh"
+          chmod 700 "$RUNNER_TEMP/aapanel-ssh"
+          printf '%s\n' "$AAPANEL_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/aapanel-ssh/id_key"
+          printf '%s\n' "$AAPANEL_KNOWN_HOSTS" > "$RUNNER_TEMP/aapanel-ssh/known_hosts"
+          chmod 600 "$RUNNER_TEMP/aapanel-ssh/id_key" "$RUNNER_TEMP/aapanel-ssh/known_hosts"
+
+      - name: Verify deployment target before transfer
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh \
+            -i "$RUNNER_TEMP/aapanel-ssh/id_key" \
+            -p "$AAPANEL_PORT" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o "UserKnownHostsFile=$RUNNER_TEMP/aapanel-ssh/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null \
+            -o ConnectTimeout=15 \
+            -o ServerAliveInterval=30 \
+            -o ServerAliveCountMax=3 \
+            "$AAPANEL_USER@$AAPANEL_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+
+          APP_DIR="/www/wwwroot/strada.coredesk.co.id"
+          PHP_BIN="/www/server/php/82/bin/php"
+
+          [[ "$(hostname -s)" == "monitorsales" ]] || { echo "Unexpected server hostname." >&2; exit 1; }
+          [[ "$(id -un)" == "deploy-strada" ]] || { echo "Unexpected SSH deployment user." >&2; exit 1; }
+          [[ -d "$APP_DIR" ]] || { echo "Target project directory does not exist." >&2; exit 1; }
+          [[ "$(cd "$APP_DIR" && pwd -P)" == "$APP_DIR" ]] || { echo "Target project directory resolved to an unexpected path." >&2; exit 1; }
+          [[ -w "$APP_DIR" ]] || { echo "Target project directory is not writable by deploy-strada." >&2; exit 1; }
+          [[ -x "$PHP_BIN" ]] || { echo "Configured PHP CLI is unavailable." >&2; exit 1; }
+
+          UNWRITABLE_DIR="$(find "$APP_DIR" \
+            \( \
+              -path "$APP_DIR/.git" -o \
+              -path "$APP_DIR/.github" -o \
+              -path "$APP_DIR/node_modules" -o \
+              -path "$APP_DIR/tests" -o \
+              -path "$APP_DIR/database/seeders" -o \
+              -path "$APP_DIR/database/factories" -o \
+              -path "$APP_DIR/deploy" -o \
+              -path "$APP_DIR/storage" -o \
+              -path "$APP_DIR/public/storage" -o \
+              -path "$APP_DIR/public/uploads" -o \
+              -path "$APP_DIR/uploads" -o \
+              -path "$APP_DIR/.well-known" -o \
+              -path "$APP_DIR/public/.well-known" \
+            \) -prune -o -type d ! -writable -print -quit)"
+          [[ -z "$UNWRITABLE_DIR" ]] || { echo "Deployment user cannot update directory: $UNWRITABLE_DIR" >&2; exit 1; }
+
+          PHP_VERSION="$("$PHP_BIN" -r 'echo PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION, ".", PHP_RELEASE_VERSION;')"
+          [[ "$PHP_VERSION" == 8.2.* ]] || { echo "Expected PHP 8.2.x; found $PHP_VERSION." >&2; exit 1; }
+          [[ -x /usr/bin/composer ]] || { echo "Composer is unavailable at /usr/bin/composer." >&2; exit 1; }
+          command -v rsync >/dev/null || { echo "Rsync is unavailable." >&2; exit 1; }
+          echo "Deployment target verified; PHP CLI is $PHP_VERSION."
+          REMOTE
+
+      - name: Transfer application without deleting or replacing protected data
+        shell: bash
+        run: |
+          set -euo pipefail
+          rsync \
+            --recursive \
+            --links \
+            --times \
+            --compress \
+            --delay-updates \
+            --rsh="ssh -i $RUNNER_TEMP/aapanel-ssh/id_key -p $AAPANEL_PORT -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/aapanel-ssh/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3" \
+            --exclude='/.git/' \
+            --exclude='/.github/' \
+            --exclude='/vendor/' \
+            --exclude='/node_modules/' \
+            --exclude='/tests/' \
+            --exclude='/database/seeders/' \
+            --exclude='/database/factories/' \
+            --exclude='/deploy/' \
+            --exclude='/storage/' \
+            --exclude='/.env*' \
+            --exclude='/**/.env*' \
+            --exclude='/**/.user.ini' \
+            --exclude='/**/.htaccess' \
+            --exclude='/**/.well-known/***' \
+            --exclude='/public/storage' \
+            --exclude='/public/storage/***' \
+            --exclude='/public/uploads/***' \
+            --exclude='/uploads/***' \
+            --exclude='/public/hot' \
+            --exclude='/public/build/hot' \
+            --exclude='/nginx.conf' \
+            --exclude='/**/nginx.conf' \
+            --exclude='/**/*.conf' \
+            --exclude='/package*.json' \
+            --exclude='/vite.config.js' \
+            --exclude='/phpunit.xml' \
+            --exclude='/.phpunit*' \
+            --exclude='/.editorconfig' \
+            --exclude='/.gitattributes' \
+            --exclude='/*.md' \
+            ./ "$AAPANEL_USER@$AAPANEL_HOST:$AAPANEL_PATH/"
+
+      - name: Install locked production dependencies and publish runtime assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh \
+            -i "$RUNNER_TEMP/aapanel-ssh/id_key" \
+            -p "$AAPANEL_PORT" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o "UserKnownHostsFile=$RUNNER_TEMP/aapanel-ssh/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null \
+            -o ConnectTimeout=15 \
+            -o ServerAliveInterval=30 \
+            -o ServerAliveCountMax=3 \
+            "$AAPANEL_USER@$AAPANEL_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd /www/wwwroot/strada.coredesk.co.id
+
+          PHP_BIN="/www/server/php/82/bin/php"
+          "$PHP_BIN" /usr/bin/composer install \
+            --no-dev \
+            --no-interaction \
+            --no-progress \
+            --prefer-dist \
+            --optimize-autoloader \
+            --no-scripts
+
+          # Composer lifecycle scripts are disabled. Clear only generated bootstrap caches, then run
+          # reviewed tasks that do not migrate/seed the database or call external integrations.
+          "$PHP_BIN" artisan config:clear --ansi
+          "$PHP_BIN" artisan clear-compiled --ansi
+          "$PHP_BIN" artisan route:clear --ansi
+          "$PHP_BIN" artisan event:clear --ansi
+          "$PHP_BIN" artisan package:discover --ansi
+          # This publishes Filament's registered assets under public/ without clearing storage/.
+          "$PHP_BIN" artisan filament:assets --ansi
+          REMOTE
+
+      - name: Record deployed commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Deployed commit: \`$GITHUB_SHA\` to \`$AAPANEL_HOST:$AAPANEL_PATH\`." | tee -a "$GITHUB_STEP_SUMMARY"
