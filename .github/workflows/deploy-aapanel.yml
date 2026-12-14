@@ -164,19 +164,6 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 1
 
-      - name: Set up compatible Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Build Vite assets from the lockfile
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm ci
-          npm run build
-          test -s public/build/manifest.json
-
       - name: Prepare strict SSH configuration
         shell: bash
         env:
@@ -271,6 +258,8 @@ jobs:
             --exclude='/**/.user.ini' \
             --exclude='/**/.htaccess' \
             --exclude='/**/.well-known/***' \
+            --exclude='/public/build/' \
+            --exclude='/public/build/***' \
             --exclude='/public/storage' \
             --exclude='/public/storage/***' \
             --exclude='/public/uploads/***' \
@@ -280,8 +269,6 @@ jobs:
             --exclude='/nginx.conf' \
             --exclude='/**/nginx.conf' \
             --exclude='/**/*.conf' \
-            --exclude='/package*.json' \
-            --exclude='/vite.config.js' \
             --exclude='/phpunit.xml' \
             --exclude='/.phpunit*' \
             --exclude='/.editorconfig' \
