@@ -138,7 +138,7 @@ jobs:
           [[ -x /usr/bin/composer ]] || { echo "Composer is unavailable at /usr/bin/composer." >&2; exit 1; }
           "$PHP_BIN" /usr/bin/composer --version --no-ansi
           command -v rsync >/dev/null || { echo "Rsync is unavailable." >&2; exit 1; }
-          rsync --version | head -n 1
+          rsync --version
 
           echo "SSH authentication, host, user, target path, and write permission verified. No server files were written."
           REMOTE
